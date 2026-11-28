@@ -5,10 +5,8 @@
 ## 通用部署提示词
 
 ```text
-请在本机部署 vrp-1（https://github.com/Scisaga/vrp-1），按 docs/agent-local-quickstart.md 启动服务并执行首跑命令。
-使用我指定的场景，未指定时用内置样例。
-等待路网包、离线底图和沿路方案就绪，返回已安排数、未分配数、实际道路段数与总段数，以及工作台链接。
-任务失败时给出任务号和原因。
+请在本机部署 https://github.com/Scisaga/vrp-1
+按 README 执行首跑，下载缺失地图包并完成沿路规划，返回结果和工作台链接。
 ```
 
 ## 构建和启动
@@ -39,9 +37,11 @@ Invoke-RestMethod -Uri http://127.0.0.1:8080/healthz
 python scripts/workbuddy_demo.py quickstart
 ```
 
-使用自己的场景时，先导入原生 `.json` 或 `.pb`，再追加 `--scenario-id <场景ID>`。服务地址有变化时传入 `--base-url <服务地址>`。命令复用已有地图包或下载缺包，生成道路矩阵、求解并等待道路折线和离线底图。[路网和折线](geo-tasks.md) · [离线底图](offline-basemaps.md)
+使用指定场景时追加 `--scenario-id <场景ID>`。场景尚未入库时，先导入原生 `.json` 或 `.pb`。使用其他服务地址时传入 `--base-url <服务地址>`。命令复用已有地图包或下载缺包，生成道路矩阵、求解并等待道路折线和离线底图。[路网和折线](geo-tasks.md) · [离线底图](offline-basemaps.md)
 
-以命令成功退出为准。输出应有路网包和底图包 ID，且实际道路段数 `roadLegs` 大于 0。用 `totalLegs` 核对覆盖，打开 `viewUrl` 查看路线和甘特图。命令默认等待 600 秒，超时后用原任务号继续查询。
+等待命令成功退出，确认 `roadPackageIds` 和 `basemapPackageId` 有值，且 `roadLegs` 大于 0。返回已安排数 `assigned`、未分配数 `unassigned`、实际道路段数 `roadLegs`、总段数 `totalLegs` 和工作台链接 `viewUrl`。
+
+命令默认等待 600 秒。超时后按原任务号继续查询，任务失败时报告任务号和原因。
 
 ## 可选 MCP 接入
 

@@ -98,7 +98,7 @@ Plans require human confirmation by default. Adoption rechecks completed and in-
 
 Building from source requires a Rust toolchain supporting Edition 2024 and system build tools. Running the service requires no Node.js installation, separate SQLite server, or protoc. The browser interface and frontend libraries are bundled.
 
-Use the agent quick start to run vrp-1 locally, download map packages, and generate a first road-based plan. [Agent local quick start (中文)](docs/agent-local-quickstart.md)
+For an agent deployment, start the service and run the first-run command. Wait for the road network, offline basemap, and road plan to be ready. [Agent local quick start (中文)](docs/agent-local-quickstart.md)
 
 ### First build from source
 
