@@ -161,3 +161,9 @@ SQLite schema 6 在 schema 5 基础上增加底图包和显示引用。原有表
 ## 当前验证范围
 
 测试覆盖场景版本冲突、输入快照、幂等键、并发额度、FIFO 与队列取消、真实子进程结果、错误后继续工作、模拟遗留运行状态的重启恢复、目录互斥、内存/存储准入、ProtoJSON 的大整数、SSE 重连与断连、鉴权/同源/请求尺寸，以及慢响应和已断连后台操作的额度保持。另有真实 TCP HTTP 监听测试，验证二进制场景与任务提交、结果下载及正常关闭。运行 `cargo test --workspace` 与 `cargo clippy --workspace --all-targets -- -D warnings`。本阶段验证环境为 Windows；新增服务器的 Linux 信号处理尚未在 Linux 实机验证。
+
+## 外部策略候选
+
+在 `/v1/operations/{id}` 下，`GET /decision-context` 返回同次投影的版本、现场、已解析的评分权重和带来源的矩阵。`POST /policy-candidates/evaluate` 用该版本批量评估 1 至 256 个稳定键及完整剩余路线，每条路线使用工单、单元的业务 ID。提供插入承诺时，邻站必须与完整方案一致。逐站时刻、分数、约束明细和拒绝原因与候选键对应。求值只读。`would_adopt` 只反映该快照的自动采用结果。
+
+`POST /policy-candidates/apply` 接受选中候选、版本、actor、request_id 和可选的绝对截止毫秒。显式开启自动采用后，在最新投影上应用原生物理、业务 hard 和原计划比较规则。回执区分 adopted、kept、stale、rejected、expired，包含实际生效的计划版本。按场景持久化请求 ID，重试相同请求返回首次回执，变更请求体需使用新 ID。采用任务、计划和回执在同一事务写入。回执计入实例的存储和记录额度。需要重新排序时读取新的决策现场。常规错误格式和传输编码沿用服务约定。契约见 `proto/vrp/app/v1/app.proto`。

@@ -637,6 +637,11 @@ impl Service {
                     "cancel or finish the task before retrying",
                 ));
             }
+            if job.kind() == pb::JobKind::PolicyCandidate {
+                return Err(AppError::conflict(
+                    "policy decisions must use a fresh decision context, or retry the original apply request",
+                ));
+            }
             let mut input = engine::SolveRequest::decode(self.payload(id, false)?.as_slice())?;
             if job.kind() == pb::JobKind::ManualAdjustment {
                 let retried = self.adjust_plan(pb::AdjustPlanRequest {

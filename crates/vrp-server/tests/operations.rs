@@ -1554,3 +1554,162 @@ fn explicit_zero_remaining_work_survives_exception_and_resume() {
     );
     assert_eq!(op.tickets[0].phase(), a::TicketPhase::Pending);
 }
+
+#[test]
+fn policy_candidates_commit_once_with_the_automatic_gate_and_survive_restart() {
+    let dir = Folder::new();
+    let run = runtime(&dir);
+    let s = &run.service;
+    let op = start(s, false, false);
+    let op = s
+        .configure_operation(a::ConfigureOperationRequest {
+            scenario_id: "live".into(),
+            expected_revision: op.revision,
+            policy: Some(a::OperationPolicy {
+                auto_adopt: true,
+                clock: a::ExecutionClock::Replay as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let ctx = s.get_decision_context("live", 0).unwrap();
+    let good = a::PolicyCandidate {
+        key: "assign".into(),
+        routes: vec![a::PolicyRoute {
+            agent_id: "a".into(),
+            ticket_ids: vec!["one".into(), "two".into()],
+        }],
+        commitment: Some(a::InsertionCommitment {
+            agent_id: "a".into(),
+            ticket_id: "one".into(),
+            next_ticket_id: "two".into(),
+            ..Default::default()
+        }),
+    };
+    let bad = a::PolicyCandidate {
+        key: "bad-agent".into(),
+        routes: vec![a::PolicyRoute {
+            agent_id: "unknown".into(),
+            ticket_ids: vec!["one".into()],
+        }],
+        ..Default::default()
+    };
+    let results = s
+        .evaluate_policy_candidates(a::EvaluatePolicyCandidatesRequest {
+            scenario_id: "live".into(),
+            version: ctx.version,
+            candidates: vec![good.clone(), bad.clone()],
+        })
+        .unwrap();
+    assert!(results.candidates[0].would_adopt);
+    assert_eq!(
+        results.candidates[0].result.as_ref().unwrap().routes[0]
+            .stops
+            .len(),
+        2
+    );
+    assert!(results.candidates[1].rejection.is_some());
+    assert_eq!(s.get_operation("live", 0).unwrap().revision, op.revision);
+
+    let req = a::ApplyPolicyCandidateRequest {
+        scenario_id: "live".into(),
+        version: ctx.version,
+        candidate: Some(good.clone()),
+        request_id: "once".into(),
+        actor: "dispatcher".into(),
+        ..Default::default()
+    };
+    let (first, second) = thread::scope(|scope| {
+        let concurrent = scope.spawn(|| s.apply_policy_candidate(req.clone()).unwrap());
+        let first = s.apply_policy_candidate(req.clone()).unwrap();
+        (first, concurrent.join().unwrap())
+    });
+    assert_eq!(first, second);
+    assert_eq!(first.outcome(), a::PolicyOutcome::Adopted);
+    assert_eq!(first.plan_version, 1);
+    assert_eq!(
+        s.get_operation("live", 0).unwrap().revision,
+        op.revision + 1
+    );
+    assert!(
+        s.apply_policy_candidate(a::ApplyPolicyCandidateRequest {
+            actor: "different".into(),
+            ..req.clone()
+        })
+        .is_err()
+    );
+    let fresh = s.get_decision_context("live", 0).unwrap().version;
+    let kept = s
+        .apply_policy_candidate(a::ApplyPolicyCandidateRequest {
+            version: fresh,
+            candidate: Some(good.clone()),
+            request_id: "equal".into(),
+            ..req.clone()
+        })
+        .unwrap();
+    assert_eq!(kept.outcome(), a::PolicyOutcome::Kept);
+    let stale = s
+        .apply_policy_candidate(a::ApplyPolicyCandidateRequest {
+            request_id: "old".into(),
+            ..req.clone()
+        })
+        .unwrap();
+    assert_eq!(stale.outcome(), a::PolicyOutcome::Stale);
+    let expired = s
+        .apply_policy_candidate(a::ApplyPolicyCandidateRequest {
+            version: fresh,
+            deadline_unix_ms: 1,
+            request_id: "expired".into(),
+            ..req.clone()
+        })
+        .unwrap();
+    assert_eq!(expired.outcome(), a::PolicyOutcome::Expired);
+
+    let op = s
+        .configure_operation(a::ConfigureOperationRequest {
+            scenario_id: "live".into(),
+            expected_revision: kept.revision,
+            policy: s.get_operation("live", 0).unwrap().policy,
+            route_commitments: vec![a::RouteCommitment {
+                agent_id: "a".into(),
+                prefix: vec!["one".into()],
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    let shifted = a::PolicyCandidate {
+        key: "break-prefix".into(),
+        routes: vec![a::PolicyRoute {
+            agent_id: "b".into(),
+            ticket_ids: vec!["one".into(), "two".into()],
+        }],
+        ..Default::default()
+    };
+    let rejected = s
+        .apply_policy_candidate(a::ApplyPolicyCandidateRequest {
+            version: s.get_decision_context("live", 0).unwrap().version,
+            candidate: Some(shifted),
+            request_id: "lock".into(),
+            ..req.clone()
+        })
+        .unwrap();
+    assert_eq!(rejected.outcome(), a::PolicyOutcome::Rejected);
+    assert_eq!(rejected.revision, op.revision);
+    run.shutdown();
+    let recovered = runtime(&dir);
+    assert_eq!(
+        recovered.service.apply_policy_candidate(req).unwrap(),
+        first
+    );
+    assert_eq!(
+        recovered
+            .service
+            .get_operation("live", 0)
+            .unwrap()
+            .plan
+            .unwrap()
+            .version,
+        1
+    );
+}

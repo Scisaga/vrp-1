@@ -251,6 +251,18 @@ fn build_router(service: Service, token: Option<String>, mcp: Option<mcp::Endpoi
         .route("/v1/operations/{id}/events", post(execution_event))
         .route("/v1/operations/{id}/configure", post(configure_operation))
         .route("/v1/operations/{id}/replan", post(replan))
+        .route(
+            "/v1/operations/{id}/decision-context",
+            get(decision_context),
+        )
+        .route(
+            "/v1/operations/{id}/policy-candidates/evaluate",
+            post(evaluate_policy),
+        )
+        .route(
+            "/v1/operations/{id}/policy-candidates/apply",
+            post(apply_policy),
+        )
         .route("/v1/operations/{id}/adopt", post(adopt_plan))
         .route("/v1/operations/{id}/ack", post(acknowledge_plan))
         .route("/v1/operations/{id}/close", post(close_operation));
@@ -648,6 +660,21 @@ async fn get_operation(
     })
     .await
 }
+async fn decision_context(
+    State(state): State<HttpState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Response> {
+    let query: pb::GetOperationRequest = query(request.uri())?;
+    if !query.scenario_id.is_empty() && query.scenario_id != id {
+        return Err(AppError::invalid("scenario_id disagrees with path"));
+    }
+    blocking(state, accept(request.headers(), Wire::Json), move |s| {
+        s.get_decision_context(&id, query.revision)
+    })
+    .await
+}
+
 macro_rules! operation_post {
     ($handler:ident,$ty:ty,$method:ident) => {
         async fn $handler(
@@ -676,6 +703,16 @@ operation_post!(
     configure_operation
 );
 operation_post!(replan, pb::ReplanRequest, replan);
+operation_post!(
+    evaluate_policy,
+    pb::EvaluatePolicyCandidatesRequest,
+    evaluate_policy_candidates
+);
+operation_post!(
+    apply_policy,
+    pb::ApplyPolicyCandidateRequest,
+    apply_policy_candidate
+);
 operation_post!(adopt_plan, pb::AdoptPlanRequest, adopt_plan);
 operation_post!(
     acknowledge_plan,

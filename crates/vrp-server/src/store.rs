@@ -141,6 +141,7 @@ impl Store {
             CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state,id);
             CREATE INDEX IF NOT EXISTS jobs_scenario ON jobs(scenario_id,id);
             CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state BLOB NOT NULL, dirty INTEGER NOT NULL, closed INTEGER NOT NULL, due INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS policy_receipts (scenario TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint BLOB NOT NULL, receipt BLOB NOT NULL, PRIMARY KEY(scenario,request_id));
             CREATE TABLE IF NOT EXISTS operation_history (id TEXT NOT NULL, revision INTEGER NOT NULL, state BLOB NOT NULL, command BLOB NOT NULL, kind TEXT NOT NULL, event_key TEXT, fingerprint BLOB NOT NULL, PRIMARY KEY(id,revision), UNIQUE(id,event_key));
             CREATE TABLE IF NOT EXISTS resource_claims (resource_id TEXT PRIMARY KEY, scenario_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS job_geometry (job_id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
@@ -149,9 +150,9 @@ impl Store {
             CREATE TABLE IF NOT EXISTS basemap_refs (owner TEXT PRIMARY KEY, context BLOB NOT NULL, package_id TEXT NOT NULL);
             PRAGMA user_version=6;")?;
         backfill_summaries(&conn)?;
-        let payload_bytes = conn.query_row("SELECT coalesce((SELECT sum(length(request)+coalesce(length(result),0)) FROM jobs),0)+coalesce((SELECT sum(length(request)+length(meta)) FROM scenarios),0)+coalesce((SELECT sum(length(state)) FROM operations),0)+coalesce((SELECT sum(length(state)+length(command)) FROM operation_history),0)+coalesce((SELECT sum(length(payload)) FROM job_geometry),0)+coalesce((SELECT sum(length(payload)) FROM job_trends),0)", [], |r| r.get::<_, i64>(0))? as u64;
+        let payload_bytes = conn.query_row("SELECT coalesce((SELECT sum(length(request)+coalesce(length(result),0)) FROM jobs),0)+coalesce((SELECT sum(length(request)+length(meta)) FROM scenarios),0)+coalesce((SELECT sum(length(state)) FROM operations),0)+coalesce((SELECT sum(length(state)+length(command)) FROM operation_history),0)+coalesce((SELECT sum(length(payload)) FROM job_geometry),0)+coalesce((SELECT sum(length(payload)) FROM job_trends),0)+coalesce((SELECT sum(length(receipt)+length(fingerprint)) FROM policy_receipts),0)", [], |r| r.get::<_, i64>(0))? as u64;
         let records = conn.query_row(
-            "SELECT (SELECT count(*) FROM jobs)+(SELECT count(*) FROM scenarios)+(SELECT count(*) FROM operations)+(SELECT count(*) FROM operation_history)+(SELECT count(*) FROM job_geometry)",
+            "SELECT (SELECT count(*) FROM jobs)+(SELECT count(*) FROM scenarios)+(SELECT count(*) FROM operations)+(SELECT count(*) FROM operation_history)+(SELECT count(*) FROM job_geometry)+(SELECT count(*) FROM policy_receipts)",
             [],
             |r| r.get::<_, i64>(0),
         )? as u64;
@@ -451,6 +452,43 @@ impl Store {
             }
             Ok(deleted)
         })
+    }
+
+    pub fn policy_receipt(
+        &self,
+        scenario: &str,
+        key: &str,
+        fingerprint: &[u8],
+    ) -> Result<Option<pb::PolicyReceipt>> {
+        let row: Option<(Vec<u8>, Vec<u8>)> = self.conn.query_row(
+            "SELECT fingerprint,receipt FROM policy_receipts WHERE scenario=?1 AND request_id=?2",
+            params![scenario, key], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        match row {
+            None => Ok(None),
+            Some((old, data)) if old == fingerprint => {
+                Ok(Some(pb::PolicyReceipt::decode(data.as_slice())?))
+            }
+            Some(_) => Err(AppError::conflict(
+                "request_id was used for a different policy request",
+            )),
+        }
+    }
+    pub fn save_policy_receipt(
+        &mut self,
+        scenario: &str,
+        key: &str,
+        fingerprint: &[u8],
+        receipt: &pb::PolicyReceipt,
+    ) -> Result<()> {
+        let bytes = receipt.encode_to_vec();
+        self.capacity(bytes.len() + fingerprint.len(), true)?;
+        self.conn.execute(
+            "INSERT INTO policy_receipts VALUES(?1,?2,?3,?4)",
+            params![scenario, key, fingerprint, &bytes],
+        )?;
+        self.payload_bytes += (bytes.len() + fingerprint.len()) as u64;
+        self.records += 1;
+        Ok(())
     }
 
     pub fn idempotent(&self, key: &str, fingerprint: &[u8]) -> Result<Option<pb::Job>> {

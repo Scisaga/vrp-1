@@ -451,46 +451,9 @@ impl Service {
             .validate(&compiled.problem)
             .map_err(|e| AppError::conflict(e.0))?;
         let evaluation = vrp_core::oracle::evaluate(&compiled.problem, &solution);
-        if [
-            C::ExecutionConsistency,
-            C::AgentCapacity,
-            C::UnreachableLeg,
-            C::RefTicketAfterDepTicket,
-        ]
-        .into_iter()
-        .any(|c| evaluation.total(c).amount > 0)
-        {
-            return Err(AppError::conflict(
-                "candidate violates physical execution, cargo/capacity, commitment times, reachability or predecessor completion",
-            ));
-        }
-        if evaluation.score.hard < 0 && !request.accept_business_violations {
-            return Err(AppError::conflict(
-                "candidate has business hard violations; inspect the result before a manual override",
-            ));
-        }
-        if automatic && let Some(plan) = &op.plan {
-            let mut baseline = vrp_core::Solution::empty(compiled.problem.agents.len());
-            let p = current.problem.as_ref().unwrap();
-            for route in &plan.routes {
-                if let Some(a) = p.agents.iter().position(|a| a.id == route.agent_id) {
-                    for stop in &route.stops {
-                        if let Some(t) = p.tickets.iter().position(|t| t.id == stop.ticket_id) {
-                            baseline.routes[a].push(t as u32);
-                        }
-                    }
-                }
-            }
-            if baseline.validate(&compiled.problem).is_ok() {
-                let baseline_score = vrp_core::oracle::evaluate(&compiled.problem, &baseline).score;
-                // Equal scores may refresh an obsolete ETA; a valid, better
-                // published remainder remains authoritative without an error.
-                if evaluation.score < baseline_score
-                    || (evaluation.score == baseline_score && !op.plan_stale)
-                {
-                    return Ok(op);
-                }
-            }
+        check_policy_constraints(&evaluation, request.accept_business_violations)?;
+        if automatic && !beats_incumbent(&op, &current, &compiled, &evaluation) {
+            return Ok(op);
         }
         let mut next = op.clone();
         next.plan = Some(execution::published(
@@ -728,7 +691,10 @@ impl Service {
     }
     pub(super) fn complete_replan(&self, job: &pb::Job) {
         // An evaluated manual draft must not become live during recovery either.
-        if job.kind() == pb::JobKind::ManualAdjustment {
+        if matches!(
+            job.kind(),
+            pb::JobKind::ManualAdjustment | pb::JobKind::PolicyCandidate
+        ) {
             return;
         }
         let Some(basis) = &job.execution_basis else {
@@ -814,4 +780,61 @@ fn record_replan(
     op.planning_error = None;
     op.revision += 1;
     store.save_operation(op, "replan", &request.encode_to_vec(), None, &[])
+}
+
+pub(super) fn check_policy_constraints(
+    evaluation: &vrp_core::oracle::Evaluation,
+    allow_business: bool,
+) -> Result<()> {
+    if [
+        C::ExecutionConsistency,
+        C::AgentCapacity,
+        C::UnreachableLeg,
+        C::RefTicketAfterDepTicket,
+    ]
+    .into_iter()
+    .any(|c| evaluation.total(c).amount > 0)
+    {
+        return Err(AppError::conflict(
+            "candidate violates physical execution, cargo/capacity, commitment times, reachability or predecessor completion",
+        ));
+    }
+    if evaluation.score.hard < 0 && !allow_business {
+        return Err(AppError::conflict(
+            "candidate has business hard violations; inspect the result before a manual override",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn beats_incumbent(
+    op: &pb::Operation,
+    current: &engine::SolveRequest,
+    compiled: &vrp_model::Compiled,
+    evaluation: &vrp_core::oracle::Evaluation,
+) -> bool {
+    if let Some(plan) = &op.plan {
+        let mut baseline = vrp_core::Solution::empty(compiled.problem.agents.len());
+        let p = current.problem.as_ref().unwrap();
+        for route in &plan.routes {
+            if let Some(a) = p.agents.iter().position(|a| a.id == route.agent_id) {
+                for stop in &route.stops {
+                    if let Some(t) = p.tickets.iter().position(|t| t.id == stop.ticket_id) {
+                        baseline.routes[a].push(t as u32);
+                    }
+                }
+            }
+        }
+        if baseline.validate(&compiled.problem).is_ok() {
+            let baseline_score = vrp_core::oracle::evaluate(&compiled.problem, &baseline).score;
+            // Equal scores may refresh an obsolete ETA; a valid, better
+            // published remainder remains authoritative without an error.
+            if evaluation.score < baseline_score
+                || (evaluation.score == baseline_score && !op.plan_stale)
+            {
+                return false;
+            }
+        }
+    }
+    true
 }

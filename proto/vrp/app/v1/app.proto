@@ -116,6 +116,13 @@ service AppService {
   rpc ConfigureOperation(ConfigureOperationRequest) returns (Operation);
   // POST /v1/operations/{scenario_id}/replan; a new bounded computation.
   rpc Replan(ReplanRequest) returns (Job);
+  // Read-only decision snapshot, typed batch evaluation and atomic automatic admission.
+  // GET /v1/operations/{scenario_id}/decision-context
+  rpc GetDecisionContext(GetOperationRequest) returns (DecisionContext);
+  // POST /v1/operations/{scenario_id}/policy-candidates/evaluate
+  rpc EvaluatePolicyCandidates(EvaluatePolicyCandidatesRequest) returns (PolicyEvaluations);
+  // POST /v1/operations/{scenario_id}/policy-candidates/apply
+  rpc ApplyPolicyCandidate(ApplyPolicyCandidateRequest) returns (PolicyReceipt);
   // POST /v1/operations/{scenario_id}/adopt; validate against current facts and CAS.
   rpc AdoptPlan(AdoptPlanRequest) returns (Operation);
   // POST /v1/operations/{scenario_id}/ack; acknowledge the exact current plan.
@@ -272,6 +279,7 @@ enum JobKind {
   JOB_KIND_REPLANNING = 2;
   JOB_KIND_REALTIME_REPLAN = 3;
   JOB_KIND_MANUAL_ADJUSTMENT = 4;
+  JOB_KIND_POLICY_CANDIDATE = 5;
 }
 message ContinueJobRequest { string job_id = 1; vrp.engine.v1.SolveOptions options = 2; }
 message AdjustPlanRequest {
@@ -541,6 +549,75 @@ message UrgentServiceTicket {
   int64 duration_seconds = 3;
   int64 latest_start_seconds = 4;
   repeated string skills_required = 5;
+}
+message DecisionVersion {
+  uint64 revision = 1;
+  uint64 scenario_version = 2;
+  uint64 execution_version = 3;
+  uint64 plan_version = 4;
+  int64 at = 5;
+}
+message DecisionContext {
+  DecisionVersion version = 1;
+  Operation operation = 2;
+  vrp.engine.v1.SolveRequest remaining = 3;
+}
+message PolicyRoute {
+  string agent_id = 1;
+  repeated string ticket_ids = 2;
+}
+message InsertionCommitment {
+  string agent_id = 1;
+  string ticket_id = 2;
+  // Empty neighboring IDs denote a route boundary.
+  string previous_ticket_id = 3;
+  string next_ticket_id = 4;
+}
+message PolicyCandidate {
+  string key = 1;
+  repeated PolicyRoute routes = 2;
+  InsertionCommitment commitment = 3;
+}
+message EvaluatePolicyCandidatesRequest {
+  string scenario_id = 1;
+  DecisionVersion version = 2;
+  repeated PolicyCandidate candidates = 3;
+}
+message PolicyEvaluation {
+  string key = 1;
+  vrp.engine.v1.SolveResult result = 2;
+  Error rejection = 3;
+  // Result of the automatic gate on the frozen context. Apply rechecks current facts.
+  bool would_adopt = 4;
+}
+message PolicyEvaluations {
+  DecisionVersion version = 1;
+  repeated PolicyEvaluation candidates = 2;
+}
+message ApplyPolicyCandidateRequest {
+  string scenario_id = 1;
+  DecisionVersion version = 2;
+  PolicyCandidate candidate = 3;
+  string request_id = 4;
+  string actor = 5;
+  // Optional absolute wall-clock deadline, also checked before the CAS write.
+  int64 deadline_unix_ms = 6;
+}
+enum PolicyOutcome {
+  POLICY_OUTCOME_UNSPECIFIED = 0;
+  POLICY_OUTCOME_ADOPTED = 1;
+  POLICY_OUTCOME_KEPT = 2;
+  POLICY_OUTCOME_STALE = 3;
+  POLICY_OUTCOME_REJECTED = 4;
+  POLICY_OUTCOME_EXPIRED = 5;
+}
+message PolicyReceipt {
+  string key = 1;
+  PolicyOutcome outcome = 2;
+  uint64 revision = 3;
+  uint64 plan_version = 4;
+  string job_id = 5;
+  string reason = 6;
 }
 message AdoptPlanRequest {
   string scenario_id = 1;

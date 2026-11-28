@@ -14,6 +14,7 @@ use vrp_proto::{app::v1 as pb, engine::v1 as engine};
 use vrp_worker::{IsolationOptions, Supervisor, WorkerError};
 mod geometry;
 mod operations;
+mod policy;
 pub(crate) mod tasks;
 mod workbench;
 
