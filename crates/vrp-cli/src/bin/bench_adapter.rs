@@ -1,7 +1,9 @@
-//! Offline evaluation adapter. Inputs/results remain generated engine ProtoJSON.
+//! Offline evaluation adapter for native protobuf and ProtoJSON.
+use prost::Message;
 use serde_json::json;
 use std::fs;
 use std::io::{self, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use vrp_proto::engine::v1 as pb;
@@ -18,7 +20,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     let args: Vec<_> = std::env::args().collect();
     if args.len() < 4 {
-        return Err("usage: vrp-bench-adapter freeze|eval|solve input.json output.json [budget_ms seed threads strategy cancel_file]".into());
+        return Err("usage: vrp-bench-adapter freeze|pack|eval|eval-routes|solve|deadline input output [arguments]".into());
+    }
+    if args[1] == "deadline" {
+        return deadline(&args[2..]);
     }
     let io_start = Instant::now();
     let mut request: pb::SolveRequest = if args[1] == "freeze-v1" {
@@ -64,10 +69,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         request
     } else {
-        serde_json::from_slice(&fs::read(&args[2])?)?
+        read_request(&args[2])?
     };
     let input_ms = io_start.elapsed().as_secs_f64() * 1000.0;
-    if args[1] == "freeze" || args[1] == "freeze-v1" {
+    if matches!(args[1].as_str(), "freeze" | "freeze-v1" | "pack") {
         vrp_model::materialize_matrices(&mut request)?;
         vrp_model::validate_ready_matrices(&request)?;
         let compiled = vrp_model::compile(&request)?;
@@ -85,8 +90,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 soft: weight.soft,
             });
         }
-        fs::write(&args[3], serde_json::to_vec(&request)?)?;
+        if args[1] == "pack" {
+            fs::write(&args[3], request.encode_to_vec())?;
+        } else {
+            fs::write(&args[3], serde_json::to_vec(&request)?)?;
+        }
         return Ok(());
+    }
+    if args[1] == "eval-routes" {
+        let path = args
+            .get(4)
+            .ok_or("eval-routes requires a Solution JSON file")?;
+        request.initial_solution = Some(serde_json::from_slice(&fs::read(path)?)?);
     }
     if args[1] == "solve" {
         if args.len() != 9 {
@@ -105,7 +120,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let compiled = vrp_model::compile(&request)?;
     let compile_ms = begin.elapsed().as_secs_f64() * 1000.0;
     emit(json!({"event":"ready", "input_ms":input_ms, "compile_ms":compile_ms}));
-    if args[1] == "eval" {
+    if matches!(args[1].as_str(), "eval" | "eval-routes") {
         let solution = compiled
             .initial
             .clone()
@@ -158,6 +173,123 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     Ok(())
 }
+
+fn read_request(path: &str) -> Result<pb::SolveRequest, Box<dyn std::error::Error>> {
+    let bytes = fs::read(path)?;
+    if Path::new(path).extension().is_some_and(|ext| ext == "pb") {
+        Ok(pb::SolveRequest::decode(bytes.as_slice())?)
+    } else {
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+
+fn deadline(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let [input, output, budget, reserve, seed, strategy] = args else {
+        return Err("deadline requires input output budget_ms reserve_ms seed strategy".into());
+    };
+    let budget_ms: u64 = budget.parse()?;
+    let budget = Duration::from_millis(budget_ms);
+    let reserve = Duration::from_millis(reserve.parse()?);
+    let seed = seed.parse()?;
+    let strategy = pb::SearchStrategy::try_from(strategy.parse::<i32>()?)?;
+    let monitor = vrp_core::SearchMonitor::with_history();
+    let started = Instant::now();
+    let request = read_request(input)?;
+    let read_ms = started.elapsed();
+    vrp_model::validate_ready_matrices(&request)?;
+    let mut compiled = vrp_model::compile(&request)?;
+    let ready = started.elapsed();
+    let search_ms = u64::try_from(
+        budget
+            .saturating_sub(ready)
+            .saturating_sub(reserve)
+            .as_millis(),
+    )?;
+    if search_ms == 0 {
+        emit(json!({
+            "event": "deadline", "status": "setup_budget_exhausted", "budget_ms": budget_ms,
+            "read_ms": millis(read_ms), "validate_compile_ms": millis(ready - read_ms),
+            "request_ms": millis(ready), "delivered": false,
+        }));
+        return Ok(());
+    }
+    compiled.options.time_limit_ms = Some(search_ms);
+    compiled.options.unimproved_stop_ms = None;
+    compiled.options.seed = seed;
+    compiled.options.threads = 1;
+    compiled.options.search_strategy = strategy;
+    let search_start = started.elapsed();
+    let result = vrp_model::solve_observed(&compiled, &AtomicBool::new(false), Some(&monitor))?;
+    // solve_observed verifies the final incremental score against the independent oracle.
+    let evaluation_ready = started.elapsed();
+    let hard = result.score.as_ref().ok_or("missing terminal score")?.hard;
+    let auxiliary = &compiled.problem.execution.tickets;
+    let unassigned = result
+        .unassigned
+        .iter()
+        .filter(|entry| !auxiliary[entry.ticket as usize].auxiliary)
+        .count();
+    let unassigned_hard = result
+        .constraints
+        .iter()
+        .find(|row| row.name == vrp_core::ConstraintId::TicketUnassigned.name())
+        .and_then(|row| row.score.as_ref())
+        .map_or(0, |score| score.hard);
+    let unassigned_weight = compiled
+        .problem
+        .weights
+        .get(vrp_core::ConstraintId::TicketUnassigned)
+        .hard;
+    if unassigned_hard != -i64::try_from(unassigned)? * unassigned_weight {
+        return Err("unassigned hard penalty does not match the business unassigned count".into());
+    }
+    let business_tickets = auxiliary.iter().filter(|entry| !entry.auxiliary).count();
+    let travel_seconds: i64 = result.routes.iter().map(|route| route.travel_time).sum();
+    let bytes = result.encode_to_vec();
+    let returned = started.elapsed();
+    let qualified = hard == 0 && unassigned == 0;
+    let engine = monitor.snapshot().map_or(Duration::ZERO, |row| row.elapsed);
+    let events = monitor.take_history();
+    let first_confirmed = events
+        .iter()
+        .find(|row| row.score.hard == 0 && row.assigned == compiled.problem.tickets.len());
+    let status = if returned > budget {
+        "timeout"
+    } else if qualified {
+        "delivered"
+    } else {
+        "business_standard_not_met"
+    };
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)?
+        .write_all(&bytes)?;
+    emit(json!({
+        "event": "deadline", "status": status, "budget_ms": budget_ms,
+        "seed": seed, "search_quota_ms": search_ms, "strategy": strategy.as_str_name(),
+        "read_ms": millis(read_ms), "validate_compile_ms": millis(ready - read_ms),
+        "search_ms": millis(engine), "post_search_ms": millis((returned - search_start).saturating_sub(engine)),
+        "check_encode_ms": millis(returned - evaluation_ready), "request_ms": millis(returned),
+        "timeout_ms": millis(returned.saturating_sub(budget)),
+        "oracle_verified": true, "delivered": status == "delivered",
+        "business_tickets": business_tickets, "business_unassigned": unassigned, "travel_seconds": travel_seconds,
+        "unassigned_hard": unassigned_hard, "other_hard": hard - unassigned_hard,
+        "initial_score": events.first().map(|event| [event.score.hard, event.score.medium, event.score.soft]),
+        "score": result.score, "stats": result.stats,
+        "first_full_feasible_search_ms": first_confirmed.map(|row| millis(row.elapsed)),
+        "first_full_feasible_upper_bound_request_ms": qualified.then_some(millis(returned)),
+        "incumbents": events.iter().map(|row| {
+            json!({"search_ms": millis(row.elapsed), "score": [row.score.hard, row.score.medium, row.score.soft], "assigned": row.assigned })
+        }).collect::<Vec<_>>(),
+    }));
+    Ok(())
+}
+
+fn millis(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("{e}");

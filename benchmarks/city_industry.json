@@ -1,0 +1,78 @@
+{
+  "generation_seed": 7412026,
+  "search_seeds": [271, 503, 907],
+  "budgets_ms": [2000, 5000],
+  "holdout": "guangzhou",
+  "geofabrik": "https://download.geofabrik.de/asia/china/",
+  "cities": {
+    "shanghai": {
+      "extract": "shanghai",
+      "bases": ["wusong", "anting", "songjiang", "nanqiao", "waigaoqiao", "lingang", "chongming"],
+      "groups": {
+        "central": [121.48, 31.23],
+        "wusong": [121.50, 31.39],
+        "anting": [121.16, 31.29],
+        "qingpu": [121.12, 31.15],
+        "songjiang": [121.23, 31.03],
+        "nanqiao": [121.47, 30.92],
+        "waigaoqiao": [121.60, 31.35],
+        "jinqiao": [121.62, 31.26],
+        "lingang": [121.93, 30.90],
+        "jinshan": [121.34, 30.74],
+        "chongming": [121.40, 31.62]
+      }
+    },
+    "chongqing": {
+      "extract": "chongqing",
+      "bases": ["yubei", "guoyuangang", "shapingba", "chayuan", "jiangjin", "wanzhou", "qianjiang"],
+      "groups": {
+        "yuzhong": [106.56, 29.56],
+        "yubei": [106.63, 29.71],
+        "guoyuangang": [106.84, 29.63],
+        "shapingba": [106.36, 29.57],
+        "jiulongpo": [106.50, 29.51],
+        "chayuan": [106.65, 29.48],
+        "banan": [106.56, 29.38],
+        "beibei": [106.40, 29.80],
+        "bishan": [106.22, 29.59],
+        "jiangjin": [106.26, 29.29],
+        "wanzhou": [108.40, 30.81],
+        "qianjiang": [108.78, 29.53]
+      }
+    },
+    "chengdu": {
+      "extract": "sichuan",
+      "bases": ["shuangliu", "qingbaijiang", "longquanyi", "wenjiang", "dujiangyan", "tianfu", "jianyang"],
+      "groups": {
+        "central": [104.07, 30.66],
+        "gaoxin": [104.06, 30.55],
+        "shuangliu": [103.95, 30.58],
+        "xindu": [104.16, 30.83],
+        "qingbaijiang": [104.25, 30.88],
+        "longquanyi": [104.27, 30.56],
+        "wenjiang": [103.85, 30.70],
+        "pidu": [103.88, 30.80],
+        "dujiangyan": [103.64, 30.99],
+        "tianfu": [104.08, 30.44],
+        "jianyang": [104.55, 30.40]
+      }
+    },
+    "guangzhou": {
+      "extract": "guangdong",
+      "bases": ["jianggao", "huadu", "conghua", "huangpu", "xintang", "panyu", "nansha"],
+      "groups": {
+        "liwan": [113.24, 23.12],
+        "yuexiu": [113.28, 23.13],
+        "tianhe": [113.36, 23.13],
+        "haizhu": [113.36, 23.10],
+        "jianggao": [113.20, 23.28],
+        "huadu": [113.21, 23.41],
+        "conghua": [113.58, 23.54],
+        "huangpu": [113.48, 23.16],
+        "xintang": [113.62, 23.13],
+        "panyu": [113.36, 22.94],
+        "nansha": [113.54, 22.80]
+      }
+    }
+  }
+}
